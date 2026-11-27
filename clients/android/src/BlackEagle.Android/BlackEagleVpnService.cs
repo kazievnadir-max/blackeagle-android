@@ -73,6 +73,11 @@ public sealed class BlackEagleVpnService : VpnService
             var selected = Guid.TryParse(MobilePreferences.SelectedServer, out var id) ? id : last;
             var server = access.Servers.FirstOrDefault(s => s.Id == selected) ?? access.Servers.FirstOrDefault();
             if (access.RequiresActivation || server is null) throw new InvalidOperationException();
+            if (AndroidServerProbe.Automatic)
+            {
+                AndroidServerProbe.Choice = await AndroidServerProbe.ChooseAsync(access.Servers.Select(s => (s.Id, s.EndpointHost)).ToArray(), ct);
+                server = access.Servers.First(s => s.Id == AndroidServerProbe.Choice.Id);
+            }
             await vpn.ConnectAsync(server.Id, ct);
         }
         catch (Exception)
@@ -82,7 +87,7 @@ public sealed class BlackEagleVpnService : VpnService
             {
                 using var handler = new Handler(Looper.MainLooper!);
                 handler.Post(() => global::Android.Widget.Toast.MakeText(this,
-                    MobilePreferences.IsEnglish ? "Connection failed. Check your profile and network in Black Eagle VPN."
+                    AndroidServerProbe.Automatic ? AndroidServerProbe.Failure : MobilePreferences.IsEnglish ? "Connection failed. Check your profile and network in Black Eagle VPN."
                         : "Не удалось подключиться. Проверьте профиль и сеть в Black Eagle VPN.",
                     global::Android.Widget.ToastLength.Long)!.Show());
             }
@@ -154,6 +159,7 @@ public sealed class BlackEagleVpnService : VpnService
             lock (sync)
             {
                 timeout.Token.ThrowIfCancellationRequested();
+                MobilePreferences.Save("successful-server", c.NodeId.ToString());
                 AndroidTunnel.Instance.PublishDns(c.Dns, c.AdblockEnabled == true);
                 AndroidTunnel.Instance.Publish("connected", "Подключено");
             }

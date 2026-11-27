@@ -318,7 +318,29 @@ public sealed class MobileView : UserControl
             BorderBrush = connected ? Accent : Brush(Light ? "#B1BAC5" : "#565E66"), CornerRadius = new CornerRadius(80),
             HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 17, 0, 3),
             BoxShadow = new BoxShadows(new BoxShadow { Blur = connected ? 30 : 18, Spread = 2, Color = Color.Parse(connected ? "#5053E293" : "#302B323B") }) };
-        panel.Children.Add(ring);
+#if !DESKTOP_SHARED
+        if (model.IsTunnelActive && !model.IsTunnelConnected && !connected)
+        {
+            var wrapper = new Grid { HorizontalAlignment = HorizontalAlignment.Center, Margin = ring.Margin };
+            ring.Margin = new Thickness(0);
+            wrapper.Children.Add(ring);
+            var rotation = new RotateTransform();
+            var arc = new Path
+            {
+                Width = 150, Height = 150, Data = Geometry.Parse("M75,2 A73,73 0 0 1 148,75"),
+                Stroke = Accent, StrokeThickness = 3, StrokeLineCap = PenLineCap.Round,
+                RenderTransform = rotation, RenderTransformOrigin = RelativePoint.Center, IsHitTestVisible = false
+            };
+            var spin = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(32) };
+            spin.Tick += (_, _) => rotation.Angle = (Environment.TickCount64 % 1200) * 0.3;
+            arc.AttachedToVisualTree += (_, _) => spin.Start();
+            arc.DetachedFromVisualTree += (_, _) => spin.Stop();
+            wrapper.Children.Add(arc);
+            panel.Children.Add(wrapper);
+        }
+        else
+#endif
+            panel.Children.Add(ring);
         var status = Text(Translate(model.TunnelText), 17); status.FontWeight = FontWeight.SemiBold;
         status.HorizontalAlignment = HorizontalAlignment.Center; if (connected) status.Foreground = Accent;
         panel.Children.Add(status);
@@ -332,6 +354,17 @@ public sealed class MobileView : UserControl
         }
         var server = model.SelectedServer;
         var selected = server is null ? Text(T("Выберите сервер", "Choose a server")) : ServerLabel(server);
+#if !DESKTOP_SHARED
+        if (AndroidServerProbe.Automatic)
+        {
+            var choice = AndroidServerProbe.Choice;
+            var actual = model.Servers.FirstOrDefault(s => s.Id == choice.Id);
+            var label = T("Автовыбор", "Auto select");
+            selected = platform.ConnectedDuration.HasValue && actual is not null
+                ? ServerLabel(actual, label + (choice.Ping is { } ms ? $" · {ms} " + T("мс", "ms") : ""))
+                : Text(label);
+        }
+#endif
         var selectedGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         selectedGrid.Children.Add(selected); var next = Icon("next", Muted, 18); Grid.SetColumn(next, 1); selectedGrid.Children.Add(next);
         var selector = Button(selectedGrid, T("Выбрать сервер", "Select server"), () => Navigate("servers"));
@@ -343,11 +376,11 @@ public sealed class MobileView : UserControl
     }
 
     /// <summary>Создает подпись реального сервера с флагом, названием и городом.</summary>
-    private Control ServerLabel(ServerRow server)
+    private Control ServerLabel(ServerRow server, string? subtitle = null)
     {
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("44,*") };
         grid.Children.Add(new CountryFlag(server.CountryCode) { Width = 32, Height = 32, VerticalAlignment = VerticalAlignment.Center });
-        var text = new StackPanel { Spacing = 3 }; text.Children.Add(Text(server.Name, 15)); text.Children.Add(Text(server.City, 12, true));
+        var text = new StackPanel { Spacing = 3 }; text.Children.Add(Text(server.Name, 15)); text.Children.Add(Text(subtitle ?? server.City, 12, true));
         Grid.SetColumn(text, 1); grid.Children.Add(text); return grid;
     }
 
@@ -364,6 +397,16 @@ public sealed class MobileView : UserControl
         tabs.Children.Add(all); Grid.SetColumn(saved, 1); tabs.Children.Add(saved); panel.Children.Add(tabs);
         var refresh = Button(Text(T("Обновить список", "Refresh list"), 13, true), T("Обновить список", "Refresh list"), () => _ = model.RefreshAsync());
         refresh.IsEnabled = model.CanRefresh; refresh.Background = Brushes.Transparent; panel.Children.Add(refresh);
+#if !DESKTOP_SHARED
+        if (!onlyFavorites && model.HasServers)
+        {
+            var label = T("Автовыбор", "Auto select");
+            var auto = Button(Text(label), label, () => { MobilePreferences.Save("selected-server", "auto"); Navigate("home"); });
+            auto.IsEnabled = model.CanSelectServer;
+            auto.BorderBrush = Accent; auto.BorderThickness = new Thickness(AndroidServerProbe.Automatic ? 1 : 0);
+            panel.Children.Add(auto);
+        }
+#endif
         foreach (var server in model.Servers.Where(s => !onlyFavorites || favorites.Contains(s.Id)))
         {
             var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,48") };
@@ -383,7 +426,11 @@ public sealed class MobileView : UserControl
                 () => { if (!favorites.Add(server.Id)) favorites.Remove(server.Id); MobilePreferences.SaveFavorites(favorites); RenderPage(); });
             star.Background = Brushes.Transparent; Grid.SetColumn(star, 2); row.Children.Add(star);
             panel.Children.Add(new Border { Child = row, CornerRadius = new CornerRadius(14), Background = Surface,
-                BorderThickness = new Thickness(model.SelectedServer?.Id == server.Id ? 1 : 0), BorderBrush = Accent });
+                BorderThickness = new Thickness(
+#if !DESKTOP_SHARED
+                    !AndroidServerProbe.Automatic &&
+#endif
+                    model.SelectedServer?.Id == server.Id ? 1 : 0), BorderBrush = Accent });
         }
         if (!model.HasServers) panel.Children.Add(Text(Translate(model.EmptyText), 14, true));
         else if (onlyFavorites && !model.Servers.Any(s => favorites.Contains(s.Id))) panel.Children.Add(Text(T("Добавьте серверы звёздочкой на вкладке «Все».", "Star a server in the All tab to save it here."), 14, true));
@@ -591,7 +638,7 @@ public sealed class MobileView : UserControl
         var rows = new StackPanel { Spacing = 4 };
         foreach (var app in SplitTunnelPreferences.Applications())
         {
-            var check = new global::Avalonia.Controls.CheckBox { Content = Text(app.Label + "\n" + app.Package, 13), IsChecked = selected.Contains(app.Package),
+            var check = new global::Avalonia.Controls.CheckBox { Content = Text(app.Label, 13), IsChecked = selected.Contains(app.Package),
                 HorizontalAlignment = HorizontalAlignment.Stretch };
             check.IsCheckedChanged += (_, _) => {
                 if (check.IsChecked == true) selected.Add(app.Package); else selected.Remove(app.Package);
@@ -708,7 +755,23 @@ public sealed class MobileView : UserControl
         if (starting) connectionFeedback.BeginAttempt();
         try
         {
-            await model.ToggleConnectionAsync();
+#if !DESKTOP_SHARED
+            if (starting && AndroidServerProbe.Automatic)
+                await model.ToggleConnectionAsync(async ct =>
+                {
+                    var rows = model.Servers.ToArray();
+                    AndroidServerProbe.Choice = await AndroidServerProbe.ChooseAsync(rows.Select(s => (s.Id, s.EndpointHost)).ToArray(), ct);
+                    return rows.First(s => s.Id == AndroidServerProbe.Choice.Id);
+                }, () =>
+                {
+                    global::Android.Widget.Toast.MakeText(global::Android.App.Application.Context, AndroidServerProbe.Failure,
+                        global::Android.Widget.ToastLength.Long)!.Show();
+                    onlyFavorites = false;
+                    Navigate("servers");
+                });
+            else
+#endif
+                await model.ToggleConnectionAsync();
             if (starting) connectionFeedback.CompleteAttempt(platform.IsConnected);
         }
         finally { QueueRender(); }

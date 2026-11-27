@@ -97,17 +97,23 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     }
 
     /// <summary>Подключает выбранную локацию либо отменяет соединение и ожидает очистки сети.</summary>
-    public async Task ToggleConnectionAsync()
+    public async Task ToggleConnectionAsync(Func<CancellationToken, Task<ServerRow>>? select = null, Action? failed = null)
     {
         if (vpn is null || !CanConnect) return;
         if (tunnelActive) { await StopTunnelAsync(); return; }
         connecting = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         tunnelActive = true; TunnelText = "Подключение… Подтвердите системный запрос."; NotifyState();
-        try { await vpn.ConnectAsync(SelectedServer!.Id, connecting.Token); }
+        try
+        {
+            if (select is not null) SelectedServer = await select(connecting.Token);
+            connecting.Token.ThrowIfCancellationRequested();
+            await vpn.ConnectAsync(SelectedServer!.Id, connecting.Token);
+        }
         catch (Exception)
         {
             tunnelActive = false; TunnelText = "Не подключено";
             Message = "Не удалось подключиться. Проверьте разрешение VPN, подписку и доступность сервера.";
+            if (!connecting.IsCancellationRequested) failed?.Invoke();
         }
         finally { connecting.Dispose(); connecting = null; NotifyState(); }
     }

@@ -40,10 +40,18 @@ public sealed class App : global::Avalonia.Application
             };
             mobileView = new MobileView(viewModel);
             mobile.MainView = mobileView;
-            initialization = viewModel.InitializeAsync();
+            initialization = InitializeSelectionAsync(viewModel);
             _ = HandleTileRequestAsync();
         }
         base.OnFrameworkInitializationCompleted();
+    }
+
+    /// <summary>Восстанавливает ручной выбор из настроек после загрузки доступного каталога.</summary>
+    private static async Task InitializeSelectionAsync(MainViewModel model)
+    {
+        await model.InitializeAsync();
+        if (Guid.TryParse(MobilePreferences.SelectedServer, out var id) && model.Servers.FirstOrDefault(s => s.Id == id) is { } row)
+            model.SelectedServer = row;
     }
 
     /// <summary>Выполняет запрос плитки только после подготовки профиля и экрана системного разрешения.</summary>
