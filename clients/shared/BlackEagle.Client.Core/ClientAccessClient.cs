@@ -7,7 +7,7 @@ namespace BlackEagle.Client.Core;
 
 public sealed record ClientAccount(Guid Id, long TelegramId, DateTimeOffset? AccessUntil);
 public sealed record ClientSession(string AccessToken, DateTimeOffset ExpiresAt, ClientAccount Account,
-    string? RefreshToken = null, DateTimeOffset? RefreshExpiresAt = null, bool RefreshUpgradePending = false);
+    string? RefreshToken = null, DateTimeOffset? RefreshExpiresAt = null, bool RefreshUpgradePending = false, Guid? ProfileId = null);
 public sealed record ServerInfo(Guid Id, string Name, string CountryCode, string City, string? EndpointHost = null,
     bool AdblockSupported = false);
 public sealed record AccessResult(ClientAccount Account, IReadOnlyList<ServerInfo> Servers, bool RequiresActivation);
@@ -66,6 +66,7 @@ public sealed class ClientAccessClient : IClientAccessClient, IClientSessionRene
             EnsureSuccess(response);
             var session = await response.Content.ReadFromJsonAsync<ClientSession>(ct) ?? throw new JsonException("Empty session.");
             // Сохраняем до запроса серверов: временный сетевой сбой не теряет уже погашенную ссылку.
+            session = session with { ProfileId = Guid.NewGuid() };
             await ClientSessionRenewal.SaveImportedAsync(store, session, ct);
             return await ReadAccessAsync(session, ct);
         }

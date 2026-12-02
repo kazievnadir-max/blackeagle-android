@@ -1,3 +1,4 @@
+using BlackEagle.Client.Core;
 using System.ComponentModel;
 using Avalonia;
 using Avalonia.Automation;
@@ -28,6 +29,7 @@ public sealed class MobileView : UserControl
     private string StatusMessage => Translate(connectionFeedback.Display(model.Message));
     private readonly HashSet<Guid> favorites = MobilePreferences.Favorites();
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly TextBlock deviceNotice = new() { Margin = new Thickness(16, 8), TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeight.SemiBold };
     private readonly Grid root = new();
     private readonly ContentControl pageHost = new();
     private readonly ContentControl navigationHost = new();
@@ -75,9 +77,10 @@ public sealed class MobileView : UserControl
     {
         this.model = model;
         this.platform = platform;
-        root.RowDefinitions = new RowDefinitions("*,Auto");
-        root.Children.Add(pageHost);
-        Grid.SetRow(navigationHost, 1); root.Children.Add(navigationHost);
+        root.RowDefinitions = new RowDefinitions("Auto,*,Auto");
+        root.Children.Add(deviceNotice);
+        Grid.SetRow(pageHost, 1); root.Children.Add(pageHost);
+        Grid.SetRow(navigationHost, 2); root.Children.Add(navigationHost);
         Content = root;
         timer.Tick += OnTick;
         AttachedToVisualTree += OnAttached;
@@ -203,7 +206,7 @@ public sealed class MobileView : UserControl
     {
         if (args.PropertyName is nameof(MainViewModel.Link) or nameof(MainViewModel.CanImport))
         { if (importButton is not null) importButton.IsEnabled = CanReplaceProfile; return; }
-        var state = $"{model.Message}|{model.TunnelText}|{model.SelectedServer?.Id}|{model.SubscriptionStatus}|{model.SubscriptionDetail}|{model.AccountText}|{model.IsAdding}|{model.CanConnect}|{model.CanSelectServer}|{model.CanProbe}|{model.CanRefresh}|{model.IsBusy}|{string.Join(',', model.Servers.Select(s => s.Id))}";
+        var state = $"{model.IsDeviceRevoked}|{model.Message}|{model.TunnelText}|{model.SelectedServer?.Id}|{model.SubscriptionStatus}|{model.SubscriptionDetail}|{model.AccountText}|{model.IsAdding}|{model.CanConnect}|{model.CanSelectServer}|{model.CanProbe}|{model.CanRefresh}|{model.IsBusy}|{string.Join(',', model.Servers.Select(s => s.Id))}";
         if (state == lastModelState) return;
         lastModelState = state;
         QueueRender();
@@ -225,7 +228,13 @@ public sealed class MobileView : UserControl
         {
             profileFeedback = ""; profileFeedbackUntil = null; QueueRender();
         }
-        if (++ticks % 30 == 0) model.Tick();
+        if (++ticks % 30 == 0)
+        {
+            model.Tick();
+#if !DESKTOP_SHARED
+            if (MainActivity.IsForeground) _ = model.CheckDeviceStatusAsync();
+#endif
+        }
     }
 
     /// <summary>Показывает время с первого handshake, включая восстановление транспортной сети.</summary>
@@ -244,6 +253,9 @@ public sealed class MobileView : UserControl
     /// <summary>Обновляет содержимое выбранной страницы и нижнюю навигацию.</summary>
     private void RenderPage()
     {
+        deviceNotice.IsVisible = model.IsDeviceRevoked;
+        deviceNotice.Text = Translate(DeviceRevokedException.StatusText);
+        deviceNotice.Foreground = ForegroundColor;
         root.Background = Brush(Light ? "#EEF1F4" : "#0D1013");
         var body = page switch
         {
@@ -347,7 +359,7 @@ public sealed class MobileView : UserControl
         // TextBlock может иметь только одного визуального родителя.
         if (elapsed.Parent is Panel previous) previous.Children.Remove(elapsed);
         UpdateElapsed(); panel.Children.Add(elapsed);
-        if (platform.ConnectedDuration is null)
+        if (!model.IsTunnelActive && platform.ConnectedDuration is null)
         {
             var hint = Text(T("Нажмите, чтобы установить\nбезопасное соединение", "Tap to establish\na secure connection"), 14, true);
             hint.TextAlignment = TextAlignment.Center; panel.Children.Add(hint);
@@ -698,7 +710,7 @@ public sealed class MobileView : UserControl
         overlay = new Grid { Background = Brush("#B8000000") };
         overlay.Children.Add(new Border { Background = Surface, CornerRadius = new CornerRadius(24), Padding = new Thickness(24), Margin = new Thickness(20),
             MaxWidth = 480, VerticalAlignment = VerticalAlignment.Center, Child = new ScrollViewer { Content = stack } });
-        Grid.SetRowSpan(overlay, 2); root.Children.Add(overlay); input.Focus();
+        Grid.SetRowSpan(overlay, 3); root.Children.Add(overlay); input.Focus();
     }
 
     /// <summary>Заменяет профиль после остановки старого туннеля, показывая отказ вместо молчаливого возврата.</summary>

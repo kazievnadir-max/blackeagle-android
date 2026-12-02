@@ -80,14 +80,16 @@ public sealed class BlackEagleVpnService : VpnService
             }
             await vpn.ConnectAsync(server.Id, ct);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             CloseTunnel();
             if (!ct.IsCancellationRequested)
             {
+                if (ex is DeviceRevokedException)
+                    AndroidTunnel.Instance.Publish("device_revoked", DeviceRevokedException.StatusText);
                 using var handler = new Handler(Looper.MainLooper!);
                 handler.Post(() => global::Android.Widget.Toast.MakeText(this,
-                    AndroidServerProbe.Automatic ? AndroidServerProbe.Failure : MobilePreferences.IsEnglish ? "Connection failed. Check your profile and network in Black Eagle VPN."
+                    ex is DeviceRevokedException ? RevokedMessage : AndroidServerProbe.Automatic ? AndroidServerProbe.Failure : MobilePreferences.IsEnglish ? "Connection failed. Check your profile and network in Black Eagle VPN."
                         : "Не удалось подключиться. Проверьте профиль и сеть в Black Eagle VPN.",
                     global::Android.Widget.ToastLength.Long)!.Show());
             }
@@ -164,6 +166,7 @@ public sealed class BlackEagleVpnService : VpnService
                 AndroidTunnel.Instance.Publish("connected", "Подключено");
             }
             _ = MonitorAsync(serviceToken);
+            _ = MonitorDeviceAsync(c.DeviceId, serviceToken);
         }
         catch { CloseTunnel(); throw; }
     }
@@ -213,6 +216,77 @@ public sealed class BlackEagleVpnService : VpnService
                 if (!ct.IsCancellationRequested) CloseTunnel();
             }
         }
+    }
+
+    private static string RevokedMessage => MobilePreferences.IsEnglish
+        ? MobileText.English(DeviceRevokedException.StatusText) : DeviceRevokedException.StatusText;
+
+    /// <summary>Проверяет регистрацию устройства независимо от доступности маршрутов внутри VPN.</summary>
+    private async Task MonitorDeviceAsync(Guid deviceId, CancellationToken ct)
+    {
+        var store = new AndroidSessionStore();
+        using var api = new VpnClient(new System.Uri("https://blackeagle-vpn.com/"), store, store,
+            AndroidTunnel.Instance, new SocketsHttpHandler { ConnectCallback = OpenControlSocketAsync,
+                UseProxy = false, AllowAutoRedirect = false }, devicePlatform: "android");
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(TimeSpan.FromMinutes(1), ct);
+                try { await api.CheckDeviceAsync(deviceId, ct); }
+                catch (DeviceRevokedException)
+                {
+                    lock (sync)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        CloseTunnel();
+                        AndroidTunnel.Instance.Publish("device_revoked", DeviceRevokedException.StatusText);
+                        StopSelf();
+                    }
+                    using var handler = new Handler(Looper.MainLooper!);
+                    handler.Post(() => global::Android.Widget.Toast.MakeText(global::Android.App.Application.Context,
+                        RevokedMessage, global::Android.Widget.ToastLength.Long)!.Show());
+                    return;
+                }
+                catch (Exception) when (!ct.IsCancellationRequested) { /* Повторяем проверку при следующем опросе. */ }
+            }
+        }
+        catch (System.OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
+
+    /// <summary>Разрешает адрес панели через физическую сеть и исключает управляющий сокет из VPN.</summary>
+    private async ValueTask<Stream> OpenControlSocketAsync(SocketsHttpConnectionContext context, CancellationToken ct)
+    {
+        var manager = (ConnectivityManager)GetSystemService(ConnectivityService)!;
+#pragma warning disable CA1422
+        var networks = manager.GetAllNetworks();
+#pragma warning restore CA1422
+        try
+        {
+            foreach (var network in networks)
+            {
+                using var caps = manager.GetNetworkCapabilities(network);
+                if (caps?.HasCapability(NetCapability.NotVpn) != true || !caps.HasCapability(NetCapability.Internet)) continue;
+                Java.Net.InetAddress[] addresses;
+                try { addresses = await Task.Run(() => network.GetAllByName(context.DnsEndPoint.Host) ?? [], ct); }
+                catch (Java.Net.UnknownHostException) { continue; }
+                foreach (var address in addresses)
+                {
+                    var ip = new IPAddress(address.GetAddress()!);
+                    var socket = new Socket(ip.AddressFamily, System.Net.Sockets.SocketType.Stream, ProtocolType.Tcp);
+                    try
+                    {
+                        if (!Protect(socket.Handle.ToInt32())) throw new IOException("Нет управляющего маршрута.");
+                        await socket.ConnectAsync(ip, context.DnsEndPoint.Port, ct);
+                        return new NetworkStream(socket, ownsSocket: true);
+                    }
+                    catch (SocketException) { socket.Dispose(); }
+                    catch { socket.Dispose(); throw; }
+                }
+            }
+        }
+        finally { foreach (var network in networks) network.Dispose(); }
+        throw new HttpRequestException("Панель недоступна.");
     }
 
     /// <summary>Пересоздает защищенные UDP-сокеты и handshake, удерживая исходный дескриптор TUN.</summary>

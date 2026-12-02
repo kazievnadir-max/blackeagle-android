@@ -26,6 +26,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private ServerRow? selectedServer;
     private bool adding, profile, probing, tunnelActive, disconnecting;
     private bool tunnelConnected;
+    private Guid? revokedAccount;
+    private bool checkingDevice;
+    public bool IsDeviceRevoked => revokedAccount.HasValue && revokedAccount == session?.Account.Id;
     private bool renewingSession;
     private DateTimeOffset nextSessionRenewal;
     private bool CanRenewSession => session?.RefreshToken is not null && session.RefreshExpiresAt > clock.GetUtcNow();
@@ -101,13 +104,20 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         if (vpn is null || !CanConnect) return;
         if (tunnelActive) { await StopTunnelAsync(); return; }
+
         connecting = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-        tunnelActive = true; TunnelText = "Подключение… Подтвердите системный запрос."; NotifyState();
+        tunnelActive = true; TunnelText = "Подключение…"; NotifyState();
         try
         {
             if (select is not null) SelectedServer = await select(connecting.Token);
             connecting.Token.ThrowIfCancellationRequested();
             await vpn.ConnectAsync(SelectedServer!.Id, connecting.Token);
+        }
+        catch (DeviceRevokedException)
+        {
+            tunnelActive = false;
+            TunnelText = "Не подключено";
+            MarkDeviceRevoked();
         }
         catch (Exception)
         {
@@ -144,7 +154,40 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         tunnelConnected = value.State == "connected";
         if (value.State == "connected" && ConnectedSince is null) ConnectedSince = clock.GetUtcNow();
         if (!tunnelActive) ConnectedSince = null;
-        TunnelText = value.Message; NotifyState();
+        if (value.State == "device_revoked") MarkDeviceRevoked();
+        TunnelText = value.State == "device_revoked" ? "Отключено" : value.Message; NotifyState();
+    }
+
+    /// <summary>Закрепляет подтверждённый отзыв за текущим профилем независимо от сообщений операций.</summary>
+    private void MarkDeviceRevoked()
+    {
+        revokedAccount = session?.Account.Id;
+        Changed(nameof(IsDeviceRevoked));
+    }
+
+    /// <summary>Проверяет устройство открытого профиля и игнорирует запоздавшие ответы после его замены.</summary>
+    public async Task CheckDeviceStatusAsync()
+    {
+        if (checkingDevice || IsBusy || IsTunnelActive || session is null ||
+            vpn is not VpnClient client || store is not ITunnelStore tunnels) return;
+        var account = session.Account.Id;
+        var profileId = session.ProfileId;
+        checkingDevice = true;
+        try
+        {
+            var identity = await tunnels.LoadTunnelAsync(account, lifetime.Token);
+            if (identity?.DeviceId is not { } id || identity.ProfileId != profileId) return;
+            bool revoked;
+            try { await client.CheckDeviceAsync(id, lifetime.Token); revoked = false; }
+            catch (DeviceRevokedException) { revoked = true; }
+            if (!IsBusy && session?.Account.Id == account && session.ProfileId == profileId && !lifetime.IsCancellationRequested)
+            {
+                revokedAccount = revoked ? account : null;
+                Changed(nameof(IsDeviceRevoked));
+            }
+        }
+        catch (Exception) { /* Сохраняем подтверждённый статус до следующего ответа панели. */ }
+        finally { checkingDevice = false; }
     }
 
     /// <summary>Показывает безопасное пользовательское сообщение от платформенного интерфейса.</summary>
@@ -179,7 +222,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         var value = Link;
         Link = "";
         await RunAsync(async ct => Apply(await api.ImportAsync(value, ct)), "Вход выполнен. Список серверов обновлён.");
-        if (!stale) IsAdding = false;
+        if (!stale) { IsAdding = false; await CheckDeviceStatusAsync(); }
     }
 
     /// <summary>Обновляет профиль и каталог по сохраненной сессии, не погашая ссылку повторно.</summary>
@@ -187,6 +230,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         if (!CanRefresh) return;
         await RunAsync(async ct => Apply(await api.RefreshAsync(ct)), "Данные обновлены.");
+        await CheckDeviceStatusAsync();
     }
 
     /// <summary>Отзывает только сессию данного приложения и очищает экран после подтверждения API.</summary>
@@ -225,8 +269,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         finally
         {
             // API мог сохранить сессию до сбоя каталога: оставляем доступной кнопку обновления.
+            var previousProfileId = session?.ProfileId;
             try { session = await store.LoadAsync(CancellationToken.None); }
             catch (Exception) { Message = "Связка ключей недоступна. Проверьте Secret Service."; }
+            if (session?.ProfileId != previousProfileId || session?.Account.Id != revokedAccount) revokedAccount = null;
+            Changed(nameof(IsDeviceRevoked));
             IsBusy = false;
             Tick();
         }

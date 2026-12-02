@@ -52,12 +52,14 @@ public sealed class App : global::Avalonia.Application
         await model.InitializeAsync();
         if (Guid.TryParse(MobilePreferences.SelectedServer, out var id) && model.Servers.FirstOrDefault(s => s.Id == id) is { } row)
             model.SelectedServer = row;
+
     }
 
     /// <summary>Выполняет запрос плитки только после подготовки профиля и экрана системного разрешения.</summary>
     internal async Task HandleTileRequestAsync()
     {
         await initialization;
+        if (viewModel is not null) _ = viewModel.CheckDeviceStatusAsync();
         var tunnel = AndroidTunnel.Instance;
         if (tunnel.State != "disconnected")
             tunnel.Publish(tunnel.State, tunnel.State == "connected" ? "Подключено" : "Подключение…");

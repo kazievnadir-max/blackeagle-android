@@ -49,6 +49,7 @@ internal static class ClientSessionRenewal
             var current = await store.LoadAsync(ct);
             if (current?.AccessToken != session.AccessToken)
                 return current ?? throw new ClientAccessException(HttpStatusCode.Unauthorized);
+            renewed = renewed with { ProfileId = session.ProfileId };
             await store.SaveAsync(renewed, ct);
             return renewed;
         }

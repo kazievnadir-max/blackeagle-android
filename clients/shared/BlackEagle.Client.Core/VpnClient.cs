@@ -6,9 +6,14 @@ using BlackEagle.NodeProtocol;
 namespace BlackEagle.Client.Core;
 
 public sealed record TunnelIdentity(string PrivateKey, string PublicKey, Guid? DeviceId = null,
-    Guid? ServerId = null, VpnConfiguration? Configuration = null);
+    Guid? ServerId = null, VpnConfiguration? Configuration = null, Guid? ProfileId = null);
 public sealed record TunnelRequest(string PrivateKey, VpnConfiguration Configuration);
 public sealed record TunnelStatus(string State, string Message);
+
+public sealed class DeviceRevokedException : Exception
+{
+    public const string StatusText = "Это устройство отозвано";
+}
 
 public interface ITunnelStore
 {
@@ -75,15 +80,18 @@ public sealed class VpnClient : IVpnClient, IDisposable
         try
         {
             var session = await ClientSessionRenewal.EnsureAsync(http, sessions, ct);
-            var identity = await store.LoadTunnelAsync(session.Account.Id, ct) ?? await platform.CreateIdentityAsync(ct);
-            // Сохраняем ключ до регистрации: повтор после потерянного HTTP-ответа найдет то же устройство.
-            await store.SaveTunnelAsync(session.Account.Id, identity, ct);
-            var devices = await SendAsync<List<DeviceRecord>>(HttpMethod.Get, "v1/devices", session.AccessToken, null, ct);
-            var device = devices.FirstOrDefault(d => d.PublicKey == identity.PublicKey) ??
-                await SendAsync<DeviceRecord>(HttpMethod.Post, "v1/devices", session.AccessToken,
-                    new { name = devicePlatform switch { "android" => "Android", "ios" => "iOS", _ => "Desktop" }, platform = devicePlatform, publicKey = identity.PublicKey }, ct);
-            if (identity.DeviceId != device.Id)
+            var identity = await store.LoadTunnelAsync(session.Account.Id, ct);
+            if (identity?.DeviceId is null || identity.ProfileId != session.ProfileId)
             {
+                var devices = await SendAsync<List<DeviceRecord>>(HttpMethod.Get, "v1/devices", session.AccessToken, null, ct);
+                var device = devices.FirstOrDefault(d => d.PublicKey == identity?.PublicKey);
+                if (identity is null || (device is null && identity.ProfileId != session.ProfileId))
+                    identity = await platform.CreateIdentityAsync(ct);
+                identity = identity with { ProfileId = session.ProfileId, DeviceId = null, Configuration = null };
+                // Сохраняем ключ до POST, чтобы повтор после потери ответа нашёл ту же регистрацию.
+                await store.SaveTunnelAsync(session.Account.Id, identity, ct);
+                device ??= await SendAsync<DeviceRecord>(HttpMethod.Post, "v1/devices", session.AccessToken,
+                    new { name = devicePlatform switch { "android" => "Android", "ios" => "iOS", _ => "Desktop" }, platform = devicePlatform, publicKey = identity.PublicKey }, ct);
                 identity = identity with { DeviceId = device.Id, ServerId = null, Configuration = null };
                 await store.SaveTunnelAsync(session.Account.Id, identity, ct);
             }
@@ -101,6 +109,13 @@ public sealed class VpnClient : IVpnClient, IDisposable
         finally { gate.Release(); }
     }
 
+    /// <summary>Проверяет отзыв сохранённого устройства по ответу управляющего сервера.</summary>
+    public async Task CheckDeviceAsync(Guid deviceId, CancellationToken ct)
+    {
+        var session = await ClientSessionRenewal.EnsureAsync(http, sessions, ct);
+        await SendAsync<DeviceRecord>(HttpMethod.Get, $"v1/devices/{deviceId}", session.AccessToken, null, ct);
+    }
+
     /// <summary>Отправляет типизированный запрос без передачи токена в URL или журналы.</summary>
     private async Task<T> SendAsync<T>(HttpMethod method, string path, string token, object? body, CancellationToken ct)
     {
@@ -108,6 +123,19 @@ public sealed class VpnClient : IVpnClient, IDisposable
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         if (body is not null) request.Content = JsonContent.Create(body);
         using var response = await http.SendAsync(request, ct);
+        if (response.StatusCode == HttpStatusCode.Gone)
+        {
+            try
+            {
+                using var problem = await System.Text.Json.JsonDocument.ParseAsync(
+                    await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+                var root = problem.RootElement;
+                if (root.ValueKind == System.Text.Json.JsonValueKind.Object && root.TryGetProperty("title", out var title)
+                    && title.ValueKind == System.Text.Json.JsonValueKind.String && title.ValueEquals("device_revoked"))
+                    throw new DeviceRevokedException();
+            }
+            catch (System.Text.Json.JsonException) { }
+        }
         await ClientSessionErrors.CheckAsync(http, response, path, token, sessions, ct);
         return await response.Content.ReadFromJsonAsync<T>(ct) ?? throw new InvalidDataException();
     }

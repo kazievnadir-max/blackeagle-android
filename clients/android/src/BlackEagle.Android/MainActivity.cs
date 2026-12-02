@@ -18,17 +18,25 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
 {
     private const int VpnPermissionRequest = 4101;
     private static MainActivity? current;
+    internal static bool IsForeground { get; private set; }
     internal static bool IsReady => current is not null;
     private static TaskCompletionSource<bool>? permission;
 
     /// <summary>Запоминает активный экран для системного запроса разрешения VPN.</summary>
     protected override void OnResume()
     {
-        base.OnResume(); current = this;
+        base.OnResume(); current = this; IsForeground = true;
         Avalonia.Threading.Dispatcher.UIThread.Post(async () =>
         {
             if (global::Avalonia.Application.Current is App app) await app.HandleTileRequestAsync();
         });
+    }
+
+    /// <summary>Приостанавливает экранный опрос, когда приложение уходит в фон.</summary>
+    protected override void OnPause()
+    {
+        IsForeground = false;
+        base.OnPause();
     }
 
     /// <summary>Запрашивает разрешение VPN на UI-потоке и ожидает решения пользователя.</summary>

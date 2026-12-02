@@ -9,8 +9,9 @@ internal static class MobileText
     private static readonly Dictionary<string, string> Messages = new()
     {
         ["Подключиться"] = "Connect", ["Отключиться"] = "Disconnect", ["Подключено"] = "Connected",
+        ["Это устройство отозвано"] = "This device has been revoked",
         ["Отключено"] = "Disconnected", ["Не подключено"] = "Not connected",
-        ["Подключение… Подтвердите системный запрос."] = "Connecting… Confirm the Android VPN request.",
+        ["Подключение…"] = "Connecting…",
         ["Восстановление соединения…"] = "Reconnecting…", ["Нет ICMP"] = "No ICMP",
         ["Войдите по ссылке из Telegram"] = "Sign in with a Telegram link", ["Нет данных"] = "No subscription",
         ["Сессия истекла"] = "Session expired", ["Доступ истёк"] = "Access expired",
